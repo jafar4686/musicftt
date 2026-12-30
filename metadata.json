@@ -1,6 +1,6 @@
 {
   "name": "ASD MUSIC",
-  "description": "ASD MUSIC is a fast 90 FPS music player with pure white and dark themes, genuine album cover art, transparent inline playback speed control, and smooth vinyl disc animations.",
+  "description": "ASD MUSIC v4.9.0 is a 120 FPS music player with Instagram link downloads, parallel resumable background downloading, a live Downloads queue, pure white and dark themes, and play count tracking.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

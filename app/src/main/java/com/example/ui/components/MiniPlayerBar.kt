@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,9 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -26,144 +29,165 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.PlaybackPositionState
 import com.example.model.PlaybackState
+import com.example.ui.formatDuration
 import com.example.ui.theme.PlusBlue
+import com.example.ui.theme.RoseAccent
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MiniPlayerBar(
     playbackState: PlaybackState,
-    playbackSpeed: Float = 1.0f,
-    onSetPlaybackSpeed: (Float) -> Unit = {},
+    positionFlow: StateFlow<PlaybackPositionState>,
+    playbackSpeed: Float,
+    onSetPlaybackSpeed: (Float) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onStop: () -> Unit,
     onNext: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
-    var showSpeedBar by remember { mutableStateOf(false) }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        // Simple inline speed adjustment bar (opens directly when transparent speed indicator is tapped)
-        SpeedAdjustmentBar(
-            visible = showSpeedBar,
-            currentSpeed = playbackSpeed,
-            onSpeedChange = onSetPlaybackSpeed,
-            onClose = { showSpeedBar = false }
-        )
-
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .clickable { onClick() }
-                .testTag("mini_player_bar")
-        ) {
-            Column {
-                LinearProgressIndicator(
-                    progress = { playbackState.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = PlusBlue,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .testTag("mini_player_bar")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SongCoverArtView(
+                    track = track,
+                    modifier = Modifier.size(46.dp),
+                    shape = RoundedCornerShape(12.dp)
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Real Song Album Cover Art
-                    SongCoverArtView(
-                        track = track,
-                        size = 44.dp,
-                        shapeRadius = 10.dp
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${track.artist} • ${track.durationFormatted}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Transparent speed indicator button
-                    SpeedIndicatorButton(
-                        speed = playbackSpeed,
-                        isExpanded = showSpeedBar,
-                        onClick = { showSpeedBar = !showSpeedBar }
+                    MiniPlayerSubtitle(
+                        artist = track.artist,
+                        playbackSpeed = playbackSpeed,
+                        positionFlow = positionFlow
                     )
+                }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                // Play / Pause button (48dp touch target)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(PlusBlue)
+                        .clickable(onClick = onTogglePlayPause)
+                        .testTag("mini_player_play_pause"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
 
-                    // Play/Pause button
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(PlusBlue)
-                            .testTag("mini_play_pause")
-                    ) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                Spacer(modifier = Modifier.width(4.dp))
 
-                    Spacer(modifier = Modifier.width(4.dp))
+                // Stop button (48dp touch target)
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.testTag("mini_player_stop")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop",
+                        tint = if (playbackState.isStopped) MaterialTheme.colorScheme.onSurfaceVariant else RoseAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
 
-                    // Next track button
-                    IconButton(
-                        onClick = onNext,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("mini_skip_next")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next Track",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                // Next button (48dp touch target)
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.testTag("mini_player_next")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next track",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
             }
+
+            MiniPlayerProgressBar(positionFlow = positionFlow)
         }
     }
+}
+
+@Composable
+private fun MiniPlayerSubtitle(
+    artist: String,
+    playbackSpeed: Float,
+    positionFlow: StateFlow<PlaybackPositionState>
+) {
+    val position by positionFlow.collectAsStateWithLifecycle()
+    val speedLabel = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x"
+    Text(
+        text = "$artist • ${formatDuration(position.currentPositionMs)} / ${formatDuration(position.durationMs)} • $speedLabel",
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    positionFlow: StateFlow<PlaybackPositionState>
+) {
+    val position by positionFlow.collectAsStateWithLifecycle()
+    val progress = if (position.durationMs > 0L) {
+        (position.currentPositionMs.toFloat() / position.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    LinearProgressIndicator(
+        progress = { progress },
+        color = PlusBlue,
+        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+    )
 }

@@ -3,16 +3,20 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -24,8 +28,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -48,52 +55,56 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.service.MusicDownloadService
 import com.example.ui.AppScreen
 import com.example.ui.MusicViewModel
 import com.example.ui.components.AddSongDialog
 import com.example.ui.components.FullPlayerModal
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.ShareDownloadFormatDialog
+import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SongsScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.PlusBlue
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
 
-    private val musicViewModel: MusicViewModel by viewModels()
-
-    private fun extractAndHandleShareIntent(intent: Intent?): Boolean {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            intent.action = null
-            return musicViewModel.handleSharedLink(sharedText)
-        }
-        return false
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        extractAndHandleShareIntent(intent)
-    }
+    private val pendingSharedText = MutableStateFlow<String?>(null)
+    private val pendingOpenDownloadsTab = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         enableEdgeToEdge()
-
-        val openedFromShare = extractAndHandleShareIntent(intent)
+        consumeIntent(intent)
 
         setContent {
-            val viewModel = musicViewModel
-            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val viewModel: MusicViewModel = viewModel()
+            val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
+            val sharedText by pendingSharedText.collectAsStateWithLifecycle()
+            val openDownloads by pendingOpenDownloadsTab.collectAsStateWithLifecycle()
 
-            MyApplicationTheme(themeMode = themeMode) {
+            LaunchedEffect(sharedText) {
+                sharedText?.let { text ->
+                    viewModel.handleIncomingSharedText(text)
+                    pendingSharedText.value = null
+                }
+            }
+
+            LaunchedEffect(openDownloads) {
+                if (openDownloads) {
+                    viewModel.navigateTo(AppScreen.DOWNLOADS)
+                    pendingOpenDownloadsTab.value = false
+                }
+            }
+
+            MyApplicationTheme(darkTheme = isDarkMode) {
                 val context = LocalContext.current
 
-                var isSplashActive by remember { mutableStateOf(!openedFromShare) }
+                var isSplashActive by remember { mutableStateOf(sharedText == null && !openDownloads) }
                 var hasPermissions by remember {
                     val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -103,7 +114,6 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(audioPerm)
                 }
 
-                // Launcher for audio and notifications
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions(),
                     onResult = { permissions ->
@@ -152,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     MainScreenContent(
                         viewModel = viewModel,
+                        isDarkMode = isDarkMode,
                         hasPermissions = hasPermissions,
                         onRequestPermissions = { requestRequiredPermissions() }
                     )
@@ -159,11 +170,56 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeIntent(intent)
+    }
+
+    private fun consumeIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!shared.isNullOrBlank()) {
+                pendingSharedText.value = shared
+            }
+        }
+        if (intent.getBooleanExtra(MusicDownloadService.EXTRA_OPEN_DOWNLOADS_TAB, false)) {
+            pendingOpenDownloadsTab.value = true
+        }
+    }
+
+    /**
+     * Request the highest supported refresh rate (up to 120 Hz) on capable displays.
+     */
+    private fun enableHighRefreshRate() {
+        try {
+            val displayManager = getSystemService(DisplayManager::class.java)
+            val currentDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+            val modes = currentDisplay.supportedModes
+            val bestMode = modes
+                .filter {
+                    it.physicalWidth == currentDisplay.mode.physicalWidth &&
+                        it.physicalHeight == currentDisplay.mode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: modes.maxByOrNull { it.refreshRate }
+
+            if (bestMode != null && bestMode.refreshRate >= 90f) {
+                val params = window.attributes
+                params.preferredDisplayModeId = bestMode.modeId
+                window.attributes = params
+            }
+        } catch (_: Exception) {
+        }
+    }
 }
 
 @Composable
 fun MainScreenContent(
     viewModel: MusicViewModel,
+    isDarkMode: Boolean,
     hasPermissions: Boolean,
     onRequestPermissions: () -> Unit
 ) {
@@ -172,11 +228,13 @@ fun MainScreenContent(
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
+    val totalPlayCount by viewModel.totalPlayCount.collectAsStateWithLifecycle()
+    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val downloadSummary by viewModel.downloadSummary.collectAsStateWithLifecycle()
+    val downloadPreferences by viewModel.downloadPreferences.collectAsStateWithLifecycle()
     val showAddSongDialog by viewModel.showAddSongDialog.collectAsStateWithLifecycle()
-    val pendingSharedUrl by viewModel.pendingSharedUrl.collectAsStateWithLifecycle()
+    val sharedUrlDraft by viewModel.sharedUrlDraft.collectAsStateWithLifecycle()
     val snackMessage by viewModel.snackMessage.collectAsStateWithLifecycle()
-    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
-    val roomState by viewModel.roomState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -187,11 +245,10 @@ fun MainScreenContent(
         }
     }
 
-    // Handle back button for full player or Settings tab
     BackHandler(enabled = playbackState.isFullPlayerVisible) {
         viewModel.setFullPlayerVisible(false)
     }
-    BackHandler(enabled = !playbackState.isFullPlayerVisible && currentScreen == AppScreen.SETTINGS) {
+    BackHandler(enabled = !playbackState.isFullPlayerVisible && currentScreen != AppScreen.SONGS) {
         viewModel.navigateTo(AppScreen.SONGS)
     }
 
@@ -203,13 +260,14 @@ fun MainScreenContent(
         bottomBar = {
             if (!playbackState.isFullPlayerVisible) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Mini Player Bar floating cleanly above the Sound / Settings bottom bar
                     if (playbackState.currentTrack != null) {
                         MiniPlayerBar(
                             playbackState = playbackState,
+                            positionFlow = viewModel.positionState,
                             playbackSpeed = soundSettings.playbackSpeed,
                             onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                             onTogglePlayPause = { viewModel.togglePlayPause() },
+                            onStop = { viewModel.stopPlayback() },
                             onNext = { viewModel.next() },
                             onClick = { viewModel.setFullPlayerVisible(true) }
                         )
@@ -228,12 +286,7 @@ fun MainScreenContent(
                                     contentDescription = "Sound"
                                 )
                             },
-                            label = {
-                                Text(
-                                    text = "Sound",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
+                            label = { Text(text = "Sound", fontWeight = FontWeight.Bold) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = PlusBlue,
                                 selectedTextColor = PlusBlue,
@@ -245,6 +298,39 @@ fun MainScreenContent(
                         )
 
                         NavigationBarItem(
+                            selected = currentScreen == AppScreen.DOWNLOADS,
+                            onClick = { viewModel.navigateTo(AppScreen.DOWNLOADS) },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (downloadSummary.badgeCount > 0) {
+                                            Badge(containerColor = PlusBlue) {
+                                                Text(
+                                                    text = downloadSummary.badgeCount.coerceAtMost(99).toString(),
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = "Downloads"
+                                    )
+                                }
+                            },
+                            label = { Text(text = "Downloads", fontWeight = FontWeight.Bold) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = PlusBlue,
+                                selectedTextColor = PlusBlue,
+                                indicatorColor = PlusBlue.copy(alpha = 0.14f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_downloads_button")
+                        )
+
+                        NavigationBarItem(
                             selected = currentScreen == AppScreen.SETTINGS,
                             onClick = { viewModel.navigateTo(AppScreen.SETTINGS) },
                             icon = {
@@ -253,12 +339,7 @@ fun MainScreenContent(
                                     contentDescription = "Settings"
                                 )
                             },
-                            label = {
-                                Text(
-                                    text = "Settings",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
+                            label = { Text(text = "Settings", fontWeight = FontWeight.Bold) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = PlusBlue,
                                 selectedTextColor = PlusBlue,
@@ -284,58 +365,79 @@ fun MainScreenContent(
                         tracks = tracks,
                         currentTrack = playbackState.currentTrack,
                         isPlaying = playbackState.isPlaying,
+                        isStopped = playbackState.isStopped,
                         hasPermissions = hasPermissions,
                         favoriteTrackIds = favoriteTrackIds,
+                        totalPlayCount = totalPlayCount,
                         playbackSpeed = soundSettings.playbackSpeed,
-                        roomState = roomState,
-                        onOpenRoomSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
                         onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                         onRequestPermissions = onRequestPermissions,
                         onPlayTrack = { tr, list -> viewModel.playTrack(tr, list) },
+                        onTogglePlayPause = { viewModel.togglePlayPause() },
+                        onStop = { viewModel.stopPlayback() },
                         onToggleFavorite = { viewModel.toggleFavorite(it) },
-                        onOpenAddSong = { viewModel.openAddSongDialog() }
+                        onOpenAddSong = { viewModel.openAddSongDialog() },
+                        onPickAudioUri = { viewModel.addPickedAudio(it) }
                     )
                 }
+
+                AppScreen.DOWNLOADS -> {
+                    DownloadsScreen(
+                        tasks = downloadTasks,
+                        summary = downloadSummary,
+                        onOpenAddLink = { viewModel.openAddSongDialog() },
+                        onPauseTask = { viewModel.pauseDownload(it) },
+                        onResumeTask = { viewModel.resumeDownload(it) },
+                        onRetryTask = { viewModel.retryDownload(it) },
+                        onCancelTask = { viewModel.cancelDownload(it) },
+                        onPlayDownloaded = { viewModel.playDownloadedTask(it) },
+                        onPauseAll = { viewModel.pauseAllDownloads() },
+                        onResumeAll = { viewModel.resumeAllDownloads() },
+                        onClearCompleted = { viewModel.clearCompletedDownloads() }
+                    )
+                }
+
                 AppScreen.SETTINGS -> {
                     SettingsScreen(
-                        themeMode = themeMode,
-                        onSelectThemeMode = { viewModel.setThemeMode(it) },
-                        roomState = roomState,
+                        isDarkMode = isDarkMode,
+                        autoPlayNext = soundSettings.autoPlayNext,
+                        downloadPreferences = downloadPreferences,
+                        totalPlayCount = totalPlayCount,
                         tracks = tracks,
-                        currentTrack = playbackState.currentTrack,
-                        isPlaying = playbackState.isPlaying,
-                        onRefreshNetworkStatus = { viewModel.refreshNetworkStatus() },
-                        onCreateRoom = { viewModel.createNetworkRoom() },
-                        onJoinRoom = { code, hostIp -> viewModel.joinNetworkRoom(code, hostIp) },
-                        onStartRoom = { viewModel.startNetworkRoom() },
-                        onPlayTrackInRoom = { track -> viewModel.playTrackInRoom(track) },
-                        onLeaveRoom = { viewModel.leaveNetworkRoom() },
-                        onClearRoomError = { viewModel.clearRoomFeedback() }
+                        onToggleDarkMode = { viewModel.setDarkMode(it) },
+                        onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
+                        onSetWifiOnly = { viewModel.setWifiOnlyDownloads(it) },
+                        onSetAutoResume = { viewModel.setAutoResumeDownloads(it) },
+                        onSetMaxParallel = { viewModel.setMaxParallelDownloads(it) },
+                        onSaveExtractorApiUrl = { viewModel.saveExtractorApiUrl(it) },
+                        onResetPlayCounts = { viewModel.resetPlayCounts() }
                     )
                 }
             }
 
-            // Fullscreen Player Modal with Rotating Vinyl Disc & Sleeve Folder (fast & snappy navigation)
             AnimatedVisibility(
                 visible = playbackState.isFullPlayerVisible && playbackState.currentTrack != null,
                 enter = slideInVertically(
                     initialOffsetY = { it },
-                    animationSpec = androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                ) + fadeIn(animationSpec = androidx.compose.animation.core.tween(170)),
+                    animationSpec = tween(170, easing = FastOutSlowInEasing)
+                ) + fadeIn(animationSpec = tween(170)),
                 exit = slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutLinearInEasing)
-                ) + fadeOut(animationSpec = androidx.compose.animation.core.tween(150))
+                    animationSpec = tween(150, easing = FastOutLinearInEasing)
+                ) + fadeOut(animationSpec = tween(150))
             ) {
                 val curTrack = playbackState.currentTrack
                 if (curTrack != null) {
                     val isFav = favoriteTrackIds.contains(curTrack.id)
                     FullPlayerModal(
                         playbackState = playbackState,
+                        positionFlow = viewModel.positionState,
                         playbackSpeed = soundSettings.playbackSpeed,
+                        totalPlayCount = totalPlayCount,
                         onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                         isFavorite = isFav,
                         onTogglePlayPause = { viewModel.togglePlayPause() },
+                        onStop = { viewModel.stopPlayback() },
                         onNext = { viewModel.next() },
                         onPrevious = { viewModel.previous() },
                         onSeek = { viewModel.seekTo(it) },
@@ -351,20 +453,11 @@ fun MainScreenContent(
 
     if (showAddSongDialog) {
         AddSongDialog(
+            initialUrl = sharedUrlDraft,
             onDismiss = { viewModel.closeAddSongDialog() },
-            onDownloadAndPlay = { url, title, artist, isVideo ->
-                viewModel.downloadAndPlayLink(url, title, artist, isVideo)
+            onQueueDownload = { urls, title, artist ->
+                viewModel.queueDownloads(urls, title, artist)
             }
-        )
-    }
-
-    pendingSharedUrl?.let { sharedUrl ->
-        ShareDownloadFormatDialog(
-            sharedUrl = sharedUrl,
-            onSelectFormat = { isVideo ->
-                viewModel.downloadSharedLink(sharedUrl, isVideo)
-            },
-            onDismiss = { viewModel.dismissSharedLinkPrompt() }
         )
     }
 }

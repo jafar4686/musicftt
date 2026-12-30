@@ -1,92 +1,69 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import com.example.model.AppThemeMode
+import androidx.compose.ui.unit.dp
 
-private val PureWhiteColorScheme = lightColorScheme(
+private val LightColorScheme = lightColorScheme(
     primary = PlusBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEFF6FF),
-    onPrimaryContainer = PlusBlue,
-    secondary = PlusViolet,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF3E8FF),
-    onSecondaryContainer = PlusViolet,
-    tertiary = AccentOrange,
-    onTertiary = Color.White,
+    onPrimary = PureWhite,
+    primaryContainer = ColorTokens.LightPrimaryContainer,
+    onPrimaryContainer = PlusBlueDark,
+    secondary = CyanAccent,
+    onSecondary = PureWhite,
+    tertiary = EmeraldAccent,
     background = PureWhite,
-    onBackground = TextPrimaryLight,
-    surface = OffWhite,
-    onSurface = TextPrimaryLight,
-    surfaceVariant = SurfaceLight,
-    onSurfaceVariant = TextSecondaryLight,
-    outline = SurfaceBorderLight,
-    outlineVariant = Color(0xFFF3F4F6)
+    onBackground = SlateInk,
+    surface = PureWhite,
+    onSurface = SlateInk,
+    surfaceVariant = SoftSnow,
+    onSurfaceVariant = SlateMuted,
+    outline = LightBorder
 )
 
-private val WarmMorningColorScheme = lightColorScheme(
-    primary = MorningAmber,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFFEF3C7),
-    onPrimaryContainer = Color(0xFF92400E),
-    secondary = PlusBlue,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0F2FE),
-    onSecondaryContainer = PlusBlue,
-    tertiary = AccentOrange,
-    onTertiary = Color.White,
-    background = MorningCreamBg,
-    onBackground = MorningTextPrimary,
-    surface = MorningSurface,
-    onSurface = MorningTextPrimary,
-    surfaceVariant = MorningSurfaceElevated,
-    onSurfaceVariant = MorningTextSecondary,
-    outline = MorningBorder,
-    outlineVariant = Color(0xFFFAF0DC)
-)
-
-private val SleekDarkColorScheme = darkColorScheme(
+private val DarkColorScheme = darkColorScheme(
     primary = PlusBlueLight,
-    onPrimary = Color.Black,
-    primaryContainer = Color(0xFF1E3A8A),
-    onPrimaryContainer = Color(0xFFBFDBFE),
-    secondary = PlusViolet,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFF581C87),
-    onSecondaryContainer = Color(0xFFE9D5FF),
-    tertiary = AccentOrange,
-    onTertiary = Color.White,
-    background = PureDark,
-    onBackground = TextPrimaryDark,
-    surface = DarkSurface,
-    onSurface = TextPrimaryDark,
-    surfaceVariant = DarkSurfaceElevated,
-    onSurfaceVariant = TextSecondaryDark,
-    outline = DarkBorder,
-    outlineVariant = Color(0xFF1E222D)
+    onPrimary = ObsidianBg,
+    primaryContainer = ColorTokens.DarkPrimaryContainer,
+    onPrimaryContainer = SnowText,
+    secondary = CyanAccent,
+    onSecondary = ObsidianBg,
+    tertiary = EmeraldAccent,
+    background = ObsidianBg,
+    onBackground = SnowText,
+    surface = ObsidianSurface,
+    onSurface = SnowText,
+    surfaceVariant = ObsidianCard,
+    onSurfaceVariant = MutedGray,
+    outline = ObsidianBorder
+)
+
+private object ColorTokens {
+    val LightPrimaryContainer = androidx.compose.ui.graphics.Color(0xFFDBEAFE)
+    val DarkPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF1E3A8A)
+}
+
+val AppShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun MyApplicationTheme(
-    themeMode: AppThemeMode = AppThemeMode.DAY,
     darkTheme: Boolean = false,
-    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val effectiveMode = if (darkTheme && themeMode == AppThemeMode.DAY) AppThemeMode.DARK else themeMode
-    val colorScheme = when (effectiveMode) {
-        AppThemeMode.DAY -> PureWhiteColorScheme
-        AppThemeMode.MORNING -> WarmMorningColorScheme
-        AppThemeMode.DARK -> SleekDarkColorScheme
-    }
-
+    val colors = if (darkTheme) DarkColorScheme else LightColorScheme
     MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
+        colorScheme = colors,
+        typography = AppTypography,
+        shapes = AppShapes,
         content = content
     )
 }

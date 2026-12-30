@@ -1,438 +1,269 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.LinkDetector
-import com.example.data.MusicRepository
-import com.example.model.AnimatedArtStyle
-import com.example.model.AppThemeMode
-import com.example.model.DownloadItem
-import com.example.model.EqualizerPreset
-import com.example.model.LarkSoundSettings
+import com.example.AppContainer
+import com.example.model.DownloadPreferences
+import com.example.model.DownloadSummary
+import com.example.model.DownloadTask
+import com.example.model.PlaybackPositionState
 import com.example.model.PlaybackState
-import com.example.model.Playlist
-import com.example.model.RoomPhase
-import com.example.model.RoomRole
-import com.example.model.RoomSyncCommand
-import com.example.model.SyncRoomState
+import com.example.model.SoundSettings
 import com.example.model.Track
-import com.example.model.UserProfile
-import com.example.network.NetworkRoomManager
-import com.example.network.RoomProtocol
+import com.example.service.PlaybackControllerBridge
 import com.example.service.PlaybackManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class AppScreen {
-    SONGS, SETTINGS
+    SONGS,
+    DOWNLOADS,
+    SETTINGS
 }
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = MusicRepository(application)
-    val playbackState: StateFlow<PlaybackState> = PlaybackManager.playbackState
-    val soundSettings: StateFlow<LarkSoundSettings> = PlaybackManager.soundSettings
+    private val container = AppContainer.get(application)
+    private val repository = container.musicRepository
+    private val orchestrator = container.downloadOrchestrator
 
+    private val playbackManager = PlaybackManager(
+        context = application,
+        onTrackPlayStarted = { track ->
+            repository.recordTrackPlay(track.id)
+        },
+        onPlaybackMessage = { message ->
+            _snackMessage.value = message
+        }
+    )
+
+    val isDarkMode: StateFlow<Boolean> = repository.isDarkMode
     val tracks: StateFlow<List<Track>> = repository.tracks
-    val userPlaylists: StateFlow<List<Playlist>> = repository.userPlaylists
-    val downloads: StateFlow<List<DownloadItem>> = repository.downloads
     val favoriteTrackIds: StateFlow<Set<String>> = repository.favoriteTrackIds
-    val userProfile: StateFlow<UserProfile> = repository.userProfile
+    val totalPlayCount: StateFlow<Int> = repository.totalPlayCount
+    val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
+    val positionState: StateFlow<PlaybackPositionState> = playbackManager.positionState
+    val soundSettings: StateFlow<SoundSettings> = playbackManager.soundSettings
 
-    private val _themeMode = MutableStateFlow(AppThemeMode.DAY)
-    val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
-
-    private val _isDarkMode = MutableStateFlow(false) // Default is pure white as requested!
-    val isDarkMode: StateFlow<Boolean> = _isDarkMode.asStateFlow()
-
-    private val _showSoundSettings = MutableStateFlow(false)
-    val showSoundSettings: StateFlow<Boolean> = _showSoundSettings.asStateFlow()
+    val downloadTasks: StateFlow<List<DownloadTask>> = orchestrator.tasks
+    val downloadSummary: StateFlow<DownloadSummary> = orchestrator.summary
+    val downloadPreferences: StateFlow<DownloadPreferences> = orchestrator.preferences
 
     private val _currentScreen = MutableStateFlow(AppScreen.SONGS)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
-    private val _selectedPlaylist = MutableStateFlow<Playlist?>(null)
-    val selectedPlaylist: StateFlow<Playlist?> = _selectedPlaylist.asStateFlow()
-
     private val _showAddSongDialog = MutableStateFlow(false)
     val showAddSongDialog: StateFlow<Boolean> = _showAddSongDialog.asStateFlow()
 
-    private val _pendingSharedUrl = MutableStateFlow<String?>(null)
-    val pendingSharedUrl: StateFlow<String?> = _pendingSharedUrl.asStateFlow()
+    private val _sharedUrlDraft = MutableStateFlow("")
+    val sharedUrlDraft: StateFlow<String> = _sharedUrlDraft.asStateFlow()
 
     private val _snackMessage = MutableStateFlow<String?>(null)
     val snackMessage: StateFlow<String?> = _snackMessage.asStateFlow()
 
-    private val roomManager = NetworkRoomManager(
-        context = application,
-        onGuestSyncCommand = { cmd ->
-            viewModelScope.launch(Dispatchers.Main) {
-                handleGuestSyncCommand(cmd)
-            }
-        },
-        onGuestRoomStarted = {
-            viewModelScope.launch(Dispatchers.Main) {
-                _snackMessage.value = "Room started! Host is choosing a song..."
-            }
-        },
-        onRoomEnded = { reason ->
-            viewModelScope.launch(Dispatchers.Main) {
-                _snackMessage.value = reason
-            }
-        },
-        onFindLocalFileByHash = { fileHash, fileSize, title ->
-            findMatchingLocalLibraryFile(fileHash, fileSize, title)
-        }
-    )
-
-    val roomState: StateFlow<SyncRoomState> = roomManager.roomState
-
-    val storageSizeFormatted: StateFlow<String> = repository.downloads.combine(repository.tracks) { dlList, _ ->
-        val completedCount = dlList.count { it.status == com.example.model.DownloadStatus.COMPLETED }
-        val sizeMb = completedCount * 5.4f + dlList.count { it.isVideo && it.status == com.example.model.DownloadStatus.COMPLETED } * 12.8f
-        "%.1f MB".format(sizeMb)
-    }.stateIn(viewModelScope, SharingStarted.Lazily, "0.0 MB")
-
     init {
-        PlaybackManager.initialize(application)
-        PlaybackManager.setOnValidTrackPlayedListener { trackId ->
-            val newCount = repository.incrementPlayCount(trackId)
-            PlaybackManager.updateCurrentTrackPlayCount(trackId, newCount)
+        playbackManager.setPlaybackSpeed(repository.playbackSpeed.value)
+        playbackManager.setAutoPlayNext(repository.autoPlayNext.value)
+
+        PlaybackControllerBridge.onTogglePlayPause = { togglePlayPause() }
+        PlaybackControllerBridge.onNext = { next() }
+        PlaybackControllerBridge.onStop = { stopPlayback() }
+
+        viewModelScope.launch {
+            repository.initializeLibrary()
         }
 
-        PlaybackManager.isHostRoomActive = {
-            val rs = roomManager.roomState.value
-            rs.role == RoomRole.HOST && rs.phase == RoomPhase.PLAYING
+        viewModelScope.launch {
+            repository.tracks.collect { updated ->
+                playbackManager.syncTracksMetadata(updated)
+            }
         }
-        PlaybackManager.onPrepareHostTrackForRoom = { track, speed, onReadyLocal ->
-            roomManager.prepareAndPlayTrack(
-                track = track,
-                positionMs = 0L,
-                speed = speed,
-                onReadyToPlayLocal = onReadyLocal
-            )
-        }
-        PlaybackManager.onHostRoomPlaybackEvent = { event ->
-            when (event) {
-                is PlaybackManager.HostRoomPlaybackEvent.Play -> {
-                    roomManager.broadcastSyncPlay(
-                        track = event.track,
-                        positionMs = event.positionMs,
-                        speed = event.speed,
-                        isPlaying = event.isPlaying
-                    )
-                }
-                is PlaybackManager.HostRoomPlaybackEvent.Pause -> {
-                    roomManager.broadcastSyncPause(event.positionMs)
-                }
-                is PlaybackManager.HostRoomPlaybackEvent.Seek -> {
-                    roomManager.broadcastSyncSeek(event.positionMs, event.isPlaying)
+
+        viewModelScope.launch {
+            container.backgroundMessage.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    _snackMessage.value = msg
+                    container.clearBackgroundMessage()
                 }
             }
         }
-
-        val savedMode = repository.loadManualThemeMode()
-        _themeMode.value = savedMode
-        _isDarkMode.value = savedMode == AppThemeMode.DARK
     }
 
-    fun refreshNetworkStatus() {
-        roomManager.refreshNetworkStatus()
-    }
-
-    fun createNetworkRoom() {
-        val code = roomManager.createRoom()
-        if (code != null) {
-            _snackMessage.value = "Room $code created on network! Share this 5-digit code to join."
-        }
-    }
-
-    fun joinNetworkRoom(code: String, hostIp: String? = null) {
-        roomManager.joinRoom(code, hostIp)
-    }
-
-    fun startNetworkRoom() {
-        roomManager.startRoom()
-        _snackMessage.value = "Room started! Pick a song to play for everyone simultaneously."
-    }
-
-    fun playTrackInRoom(track: Track) {
-        val rs = roomManager.roomState.value
-        if (rs.role == RoomRole.HOST && rs.phase == RoomPhase.LOBBY) {
-            roomManager.startRoom()
-        }
-        playTrack(track, tracks.value)
-    }
-
-    fun leaveNetworkRoom() {
-        roomManager.leaveOrCloseRoom()
-        _snackMessage.value = "Left Listen Together Room"
-    }
-
-    fun clearRoomFeedback() {
-        roomManager.clearFeedback()
-    }
-
-    private fun handleGuestSyncCommand(cmd: RoomSyncCommand) {
-        when (cmd.action) {
-            "SYNC_PLAY" -> {
-                val resolvedTrack = resolveTrackForSync(cmd)
-                viewModelScope.launch(Dispatchers.Main) {
-                    if (cmd.syncDelayMs > 0L) {
-                        delay(cmd.syncDelayMs.coerceAtMost(400L))
-                    }
-                    PlaybackManager.applySyncedTrackPlayback(
-                        track = resolvedTrack,
-                        positionMs = cmd.positionMs,
-                        speed = cmd.speed,
-                        isPlaying = cmd.isPlaying,
-                        context = getApplication()
-                    )
-                }
-            }
-            "SYNC_PAUSE" -> {
-                PlaybackManager.applySyncedPause(cmd.positionMs, getApplication())
-            }
-            "SYNC_SEEK" -> {
-                PlaybackManager.applySyncedSeek(cmd.positionMs, cmd.isPlaying, getApplication())
+    fun scanDeviceAudio() {
+        viewModelScope.launch {
+            val count = repository.scanDeviceAudio()
+            if (count > 0) {
+                _snackMessage.value = "Found $count audio tracks on device"
             }
         }
-    }
-
-    private fun findMatchingLocalLibraryFile(
-        fileHash: String,
-        fileSize: Long,
-        title: String?
-    ): String? {
-        if (fileHash.isBlank()) return null
-        val normTitle = title?.trim()?.lowercase()
-        val candidates = tracks.value.filter { tr ->
-            val lp = tr.localFilePath
-            !lp.isNullOrBlank() && !lp.startsWith("content://")
-        }.sortedByDescending { tr ->
-            if (!normTitle.isNullOrBlank() && tr.title.trim().lowercase() == normTitle) 1 else 0
-        }
-
-        for (candidate in candidates) {
-            val file = java.io.File(candidate.localFilePath ?: continue)
-            if (file.exists() && (fileSize <= 0L || file.length() == fileSize)) {
-                val hash = RoomProtocol.computeFileSha256(file)
-                if (hash == fileHash) {
-                    return file.absolutePath
-                }
-            }
-        }
-        return null
-    }
-
-    private fun resolveTrackForSync(cmd: RoomSyncCommand): Track {
-        // 1. Always prefer the exact network-transferred or SHA-256-verified audio file
-        val syncedPath = cmd.localSyncedFilePath
-        if (!syncedPath.isNullOrBlank()) {
-            return Track(
-                id = "room_sync_${cmd.fileHash ?: cmd.trackId ?: System.currentTimeMillis()}",
-                title = cmd.title ?: "Shared Room Track",
-                artist = cmd.artist ?: "Room Host",
-                album = cmd.album ?: "Network Room Sync",
-                durationSeconds = cmd.durationSeconds.coerceAtLeast(10),
-                localFilePath = syncedPath,
-                sourceUrl = cmd.sourceUrl,
-                isDownloaded = true
-            )
-        }
-
-        // 2. Built-in bundled starter tracks share identical IDs across installs
-        val starterId = cmd.trackId
-        if (!starterId.isNullOrBlank() && starterId.startsWith("asd_starter_")) {
-            tracks.value.firstOrNull { it.id == starterId }?.let { return it }
-        }
-
-        // 3. Otherwise stream from remote URL (never collide on foreign device_* IDs!)
-        return Track(
-            id = "room_sync_${cmd.fileHash ?: cmd.trackId ?: System.currentTimeMillis()}",
-            title = cmd.title ?: "Shared Room Track",
-            artist = cmd.artist ?: "Room Host",
-            album = cmd.album ?: "Network Room Sync",
-            durationSeconds = cmd.durationSeconds.coerceAtLeast(10),
-            sourceUrl = cmd.sourceUrl,
-            isDownloaded = false
-        )
-    }
-
-    fun setThemeMode(mode: AppThemeMode) {
-        _themeMode.value = mode
-        _isDarkMode.value = mode == AppThemeMode.DARK
-        repository.saveManualThemeMode(mode)
-    }
-
-    fun toggleDarkMode() {
-        val nextMode = if (_themeMode.value == AppThemeMode.DARK) AppThemeMode.DAY else AppThemeMode.DARK
-        setThemeMode(nextMode)
-    }
-
-    fun setDarkMode(dark: Boolean) {
-        setThemeMode(if (dark) AppThemeMode.DARK else AppThemeMode.DAY)
-    }
-
-    fun handleSharedLink(rawText: String?): Boolean {
-        val extractedUrl = LinkDetector.extractFirstUrl(rawText)
-        return if (extractedUrl != null) {
-            _currentScreen.value = AppScreen.SONGS
-            _pendingSharedUrl.value = extractedUrl
-            true
-        } else {
-            if (!rawText.isNullOrBlank()) {
-                _snackMessage.value = "Could not find a valid media link in the shared text"
-            }
-            false
-        }
-    }
-
-    fun dismissSharedLinkPrompt() {
-        _pendingSharedUrl.value = null
-    }
-
-    fun downloadSharedLink(url: String, isVideo: Boolean) {
-        _pendingSharedUrl.value = null
-        downloadAndPlayLink(
-            url = url,
-            title = null,
-            artist = null,
-            isVideo = isVideo
-        )
-    }
-
-    fun openSoundSettings() {
-        _showSoundSettings.value = true
-    }
-
-    fun closeSoundSettings() {
-        _showSoundSettings.value = false
-    }
-
-    fun setEqualizerPreset(preset: EqualizerPreset) {
-        PlaybackManager.setEqualizerPreset(preset)
-    }
-
-    fun setBandLevel(bandIndex: Int, levelDb: Int) {
-        PlaybackManager.setBandLevel(bandIndex, levelDb)
-    }
-
-    fun setBassBoost(percent: Int) {
-        PlaybackManager.setBassBoost(percent)
-    }
-
-    fun setVirtualizer(percent: Int) {
-        PlaybackManager.setVirtualizer(percent)
-    }
-
-    fun setPlaybackSpeed(speed: Float) {
-        PlaybackManager.setPlaybackSpeed(speed)
-    }
-
-    fun toggleEqualizerEnabled() {
-        PlaybackManager.toggleEqualizerEnabled()
     }
 
     fun navigateTo(screen: AppScreen) {
         _currentScreen.value = screen
     }
 
-    fun selectPlaylist(playlist: Playlist?) {
-        _selectedPlaylist.value = playlist
+    fun setDarkMode(enabled: Boolean) {
+        repository.setDarkMode(enabled)
     }
 
-    fun playTrack(track: Track, currentList: List<Track>? = null) {
-        val list = currentList ?: tracks.value
-        PlaybackManager.playTrack(track, list, getApplication())
+    fun setAutoPlayNext(enabled: Boolean) {
+        repository.setAutoPlayNext(enabled)
+        playbackManager.setAutoPlayNext(enabled)
+    }
+
+    fun playTrack(track: Track, queue: List<Track> = tracks.value) {
+        playbackManager.playTrack(track, queue)
+    }
+
+    fun playDownloadedTask(task: DownloadTask) {
+        val target = task.addedTrackId?.let { id -> tracks.value.firstOrNull { it.id == id } }
+            ?: task.localFilePath?.let { path ->
+                tracks.value.firstOrNull { it.uriString.endsWith(path.substringAfterLast('/')) }
+            }
+        if (target != null) {
+            playTrack(target, tracks.value)
+            playbackManager.setFullPlayerVisible(true)
+        } else {
+            _snackMessage.value = "Track file is not ready yet"
+        }
     }
 
     fun togglePlayPause() {
-        PlaybackManager.togglePlayPause(getApplication())
+        val current = playbackState.value.currentTrack
+        if (current == null) {
+            val first = tracks.value.firstOrNull()
+            if (first != null) {
+                playTrack(first, tracks.value)
+            }
+        } else {
+            playbackManager.togglePlayPause()
+        }
+    }
+
+    fun stopPlayback() {
+        playbackManager.stop()
     }
 
     fun next() {
-        PlaybackManager.next(getApplication())
+        playbackManager.next()
     }
 
     fun previous() {
-        PlaybackManager.previous(getApplication())
+        playbackManager.previous()
     }
 
     fun seekTo(positionMs: Long) {
-        PlaybackManager.seekTo(positionMs)
+        playbackManager.seekTo(positionMs)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        repository.setPlaybackSpeed(speed)
+        playbackManager.setPlaybackSpeed(speed)
     }
 
     fun toggleShuffle() {
-        PlaybackManager.toggleShuffle()
+        playbackManager.toggleShuffle()
     }
 
     fun toggleRepeat() {
-        PlaybackManager.toggleRepeat()
-    }
-
-    fun setAnimatedArtStyle(style: AnimatedArtStyle) {
-        PlaybackManager.setAnimatedArtStyle(style)
-    }
-
-    fun toggleDynamicIslandExpanded() {
-        PlaybackManager.toggleDynamicIslandExpanded()
-    }
-
-    fun setDynamicIslandEnabled(enabled: Boolean) {
-        PlaybackManager.setDynamicIslandEnabled(enabled)
+        playbackManager.toggleRepeat()
     }
 
     fun setFullPlayerVisible(visible: Boolean) {
-        PlaybackManager.setFullPlayerVisible(visible)
+        playbackManager.setFullPlayerVisible(visible)
     }
 
     fun toggleFavorite(trackId: String) {
         repository.toggleFavorite(trackId)
     }
 
-    fun removeTrack(trackId: String) {
-        repository.removeTrack(trackId)
-        _snackMessage.value = "Track removed from library"
-    }
-
-    fun scanDeviceAudio() {
-        val count = repository.scanDeviceAudio()
-        _snackMessage.value = if (count > 0) "Found $count audio files on device" else "No audio files detected on device storage"
-    }
-
-    fun openAddSongDialog() {
+    fun openAddSongDialog(prefillUrl: String = "") {
+        _sharedUrlDraft.value = prefillUrl
         _showAddSongDialog.value = true
     }
 
     fun closeAddSongDialog() {
         _showAddSongDialog.value = false
+        _sharedUrlDraft.value = ""
     }
 
-    fun downloadAndPlayLink(url: String, title: String?, artist: String?, isVideo: Boolean) {
-        _showAddSongDialog.value = false
-        _snackMessage.value = "Downloading ${if (isVideo) "video" else "audio"} to device storage..."
-        repository.addAndDownloadFromLink(
-            url = url,
-            customTitle = title,
-            customArtist = artist,
-            isVideo = isVideo,
-            onComplete = { downloadedTrack ->
-                _snackMessage.value = "Saved '${downloadedTrack.title}' to device Music!"
-                playTrack(downloadedTrack)
-            },
-            onError = { err ->
-                _snackMessage.value = err
+    fun handleIncomingSharedText(text: String) {
+        if (text.isNotBlank()) {
+            _currentScreen.value = AppScreen.DOWNLOADS
+            openAddSongDialog(prefillUrl = text)
+        }
+    }
+
+    fun queueDownloads(urls: List<String>, title: String, artist: String) {
+        closeAddSongDialog()
+        if (urls.isEmpty()) {
+            _snackMessage.value = "Please enter a valid Instagram or audio link"
+            return
+        }
+        var queued = 0
+        urls.forEach { url ->
+            val created = orchestrator.enqueueLink(
+                rawUrl = url,
+                title = if (urls.size == 1) title else "",
+                artist = if (urls.size == 1) artist else ""
+            )
+            if (created != null) queued++
+        }
+        if (queued > 0) {
+            _currentScreen.value = AppScreen.DOWNLOADS
+            _snackMessage.value = if (queued == 1) {
+                "Added to background download queue"
+            } else {
+                "Queued $queued parallel downloads"
             }
-        )
+        } else {
+            _snackMessage.value = "No valid http:// or https:// links found"
+        }
+    }
+
+    fun pauseDownload(taskId: String) = orchestrator.pauseTask(taskId)
+    fun resumeDownload(taskId: String) = orchestrator.resumeTask(taskId)
+    fun retryDownload(taskId: String) = orchestrator.retryTask(taskId)
+    fun cancelDownload(taskId: String) = orchestrator.cancelAndRemoveTask(taskId)
+    fun pauseAllDownloads() = orchestrator.pauseAll()
+    fun resumeAllDownloads() = orchestrator.resumeAll()
+    fun clearCompletedDownloads() = orchestrator.clearCompleted()
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        orchestrator.updatePreferences { it.copy(wifiOnly = enabled) }
+    }
+
+    fun setAutoResumeDownloads(enabled: Boolean) {
+        orchestrator.updatePreferences { it.copy(autoResumeOnReconnect = enabled) }
+    }
+
+    fun setMaxParallelDownloads(limit: Int) {
+        orchestrator.updatePreferences { it.copy(maxParallelDownloads = limit) }
+        _snackMessage.value = "Simultaneous downloads set to $limit"
+    }
+
+    fun saveExtractorApiUrl(url: String) {
+        orchestrator.updatePreferences { it.copy(customExtractorApiUrl = url.trim()) }
+        _snackMessage.value = if (url.isBlank()) {
+            "Cleared custom Instagram extractor URL"
+        } else {
+            "Saved Instagram extractor endpoint"
+        }
+    }
+
+    fun addPickedAudio(uri: Uri) {
+        val added = repository.addPickedAudioUri(uri)
+        playTrack(added, tracks.value)
+        _snackMessage.value = "Added \"${added.title}\""
+    }
+
+    fun resetPlayCounts() {
+        repository.resetPlayCounts()
+        _snackMessage.value = "Play counters reset"
     }
 
     fun clearSnackMessage() {
@@ -441,9 +272,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        PlaybackManager.onHostRoomPlaybackEvent = null
-        PlaybackManager.onPrepareHostTrackForRoom = null
-        PlaybackManager.isHostRoomActive = { false }
-        roomManager.release()
+        PlaybackControllerBridge.onTogglePlayPause = null
+        PlaybackControllerBridge.onNext = null
+        PlaybackControllerBridge.onStop = null
+        playbackManager.release()
     }
+}
+
+fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return "%02d:%02d".format(minutes, seconds)
 }

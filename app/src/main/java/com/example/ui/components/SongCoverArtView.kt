@@ -2,83 +2,70 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
-import coil.request.ImageRequest
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.Track
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.PlusBlue
 
-/**
- * High-performance, memory-efficient Cover Art component.
- * Uses Coil with hardware bitmap caching to render genuine album cover art
- * smoothly without any frame drops.
- */
 @Composable
 fun SongCoverArtView(
     track: Track,
     modifier: Modifier = Modifier,
-    size: Dp = 48.dp,
-    shapeRadius: Dp = 10.dp
+    shape: Shape = RoundedCornerShape(14.dp)
 ) {
-    val context = LocalContext.current
-    val imageShape = RoundedCornerShape(shapeRadius)
+    val fallbackRes = track.coverResId ?: R.drawable.img_cover_midnight_1794679657170
 
     Box(
         modifier = modifier
-            .size(size)
-            .clip(imageShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(PlusBlue.copy(alpha = 0.25f), CyanAccent.copy(alpha = 0.2f))
+                )
+            ),
         contentAlignment = Alignment.Center
     ) {
-        val artSource = track.coverUrl ?: track.localFilePath
-
-        if (!artSource.isNullOrEmpty()) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(artSource)
-                    .crossfade(150)
-                    .build(),
-                contentDescription = "${track.title} Cover Art",
+        if (!track.albumArtUri.isNullOrBlank()) {
+            AsyncImage(
+                model = track.albumArtUri,
+                contentDescription = "${track.title} cover art",
+                placeholder = painterResource(id = fallbackRes),
+                error = painterResource(id = fallbackRes),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = {
-                    DefaultFallbackArt()
-                },
-                error = {
-                    DefaultFallbackArt()
-                }
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (track.coverResId != null) {
+            Image(
+                painter = painterResource(id = track.coverResId),
+                contentDescription = "${track.title} cover art",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         } else {
-            DefaultFallbackArt()
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = track.title,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp)
+            )
         }
     }
-}
-
-@Composable
-private fun DefaultFallbackArt() {
-    Image(
-        painter = painterResource(id = R.drawable.asd_music_logo),
-        contentDescription = "Cover Art Fallback",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize()
-    )
 }
